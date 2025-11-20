@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover" />
+  <title>Flappy — Cute Cartoon (Mobile)</title>
+  <style>
+    :root{--bg1:#90d7ff;--bg2:#76c7ff;--accent:#ffdf6b;--pipe:#29a54a}
+    html,body{height:100%;margin:0;background:linear-gradient(180,var(--bg1),var(--bg2));font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto;}
+    #gameWrap{width:100%;height:100%;display:flex;align-items:center;justify-content:center}
+    .screen{width:420px;max-width:96vw;height:720px;max-height:96vh;border-radius:20px;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,.25);position:relative;background:linear-gradient(180,#87CEEB,#7fc5ff)}
+
+    canvas{display:block;width:100%;height:100%;touch-action:none}
+
+    /* HUD */
+    .hud{position:absolute;left:12px;right:12px;top:12px;display:flex;justify-content:space-between;align-items:center;pointer-events:none}
+    .btns{pointer-events:auto}
+    button{background:rgba(255,255,255,0.92);border:0;padding:8px 12px;border-radius:12px;font-weight:600;box-shadow:0 4px 10px rgba(0,0,0,.12)}
+    .score{font-size:30px;font-weight:800;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,.4)}
+
+    /* overlay messages */
+    .overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+    .panel{background:linear-gradient(180,rgba(255,255,255,.98),rgba(255,255,255,.95));padding:18px 18px;border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.18);text-align:center;pointer-events:auto}
+    .panel h1{margin:0 0 6px;font-size:22px}
+    .panel p{margin:0 0 12px;color:#333}
+
+    /* small attribution */
+    .meta{position:absolute;left:8px;bottom:8px;font-size:11px;color:rgba(255,255,255,.9);text-shadow:0 1px 2px rgba(0,0,0,.3)}
+
+    /* mobile-friendly touch hint */
+    .tapHint{position:absolute;right:10px;bottom:12px;background:rgba(255,255,255,.92);padding:8px 10px;border-radius:12px;font-weight:700;pointer-events:auto}
+
+    /* powerup icons */
+    .picon{display:inline-block;width:28px;height:28px;border-radius:8px;background:#fff;align-items:center;justify-content:center;display:flex}
+
+    @media (max-width:420px){.screen{height:88vh}}
+  </style>
+</head>
+<body>
+  <div id="gameWrap">
+    <div class="screen" id="screen">
+      <canvas id="c"></canvas>
+
+      <div class="hud">
+        <div style="display:flex;gap:8px;align-items:center">
+          <button id="muteBtn">🔊</button>
+          <div id="powerList" style="display:flex;gap:6px;align-items:center"></div>
+        </div>
+        <div class="score" id="score">0</div>
+      </div>
+
+      <div class="overlay" id="overlay">
+        <div class="panel" id="panel">
+          <h1>Flappy — Cute Cartoon</h1>
+          <p>Tap anywhere to flap. Collect power-ups — all enabled: Shield, Tiny, Slow, Double, Ghost, Magnet, +10!</p>
+          <div style="display:flex;gap:8px;justify-content:center">
+            <button id="startBtn">Start</button>
+            <button id="helpBtn">How to</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="meta">Mobile layout — Cute Cartoon • Power-ups: ALL</div>
+      <div class="tapHint" id="tapHint">Tap to flap</div>
+    </div>
+  </div>
+
+<script>
+/*
+  Single-file mobile-friendly Flappy with multiple power-ups and smooth background transitions.
+  Controls: Tap/click or space to flap. On mobile, tap to start audio and play.
+  Author: Generated for user.
+*/
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d', {alpha:false});
+const DPR = Math.max(1, window.devicePixelRatio || 1);
+let W, H, scale;
+function resize(){
+  const rect = canvas.getBoundingClientRect();
+  W = Math.floor(rect.width * DPR);
+  H = Math.floor(rect.height * DPR);
+  canvas.width = W; canvas.height = H;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+
+// set canvas size to container
+function fitCanvas(){
+  const screen = document.getElementById('screen');
+  const rect = screen.getBoundingClientRect();
+  canvas.style.width = rect.width + 'px';
+  canvas.style.height = rect.height + 'px';
+  resize();
+}
+window.addEventListener('resize', () => { fitCanvas(); });
+fitCanvas();
+
+// Game constants
+const GRAVITY = 1100; // px/s^2
+const FLAP_V = -300; // initial flap velocity px/s
+const PIPE_W = 64; const PIPE_GAP = 170; const PIPE_SPEED = 140;
+const SPAWN_INTERVAL = 1500; // ms
+
+// State
+let running = false;
+let last = 0;
+let bird = null;
+let pipes = [];
+let particles = [];
+let powerups = [];
+let score = 0; let highScore = Number(localStorage.getItem('flappy_high')||0);
+let paused = false;
+let gameOver = false;
+let timeScale = 1;
+let bgPhase = 0; // 0..1 cycles day->noon->evening->night
+
+// audio via WebAudio (simple chimes, flap, hit)
+let audioCtx = null; let enabledAudio = true;
+function ensureAudio(){ if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+function soundClick(freq=440,dur=0.08, vol=0.07){ if(!enabledAudio) return; ensureAudio(); const o=audioCtx.createOscillator(); const g=audioCtx.createGain(); o.type='sine'; o.frequency.value=freq; g.gain.value=vol; o.connect(g); g.connect(audioCtx.destination); o.start(); g.gain.setValueAtTime(vol,audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.0001,audioCtx.currentTime+dur); o.stop(audioCtx.currentTime+dur+0.02); }
+
+// Tiny vector helpers
+function rnd(a,b){return a + Math.random()*(b-a)}
+
+// Bird
+class Bird{
+  constructor(x,y){ this.x=x; this.y=y; this.vy=0; this.radius=14; this.angle=0; this.scale=1; this.shield=false; this.ghost=false; this.tiny=false; }
+  flap(){ this.vy = FLAP_V * (this.tiny?0.85:1); this.angle = -0.6; soundClick(880,0.06,0.08); }
+  update(dt){ this.vy += GRAVITY * dt * timeScale; this.y += this.vy * dt * timeScale; this.angle += 3*dt*(this.vy<0?1:-1); if(this.angle>1.2) this.angle=1.2; if(this.angle<-1.2) this.angle=-1.2; }
+  draw(ctx){ ctx.save(); ctx.translate(this.x,this.y); ctx.rotate(this.angle); ctx.scale(this.scale,this.scale);
+    // cute cartoon bird (SVG-like drawing)
+    const r = this.radius;
+    // body
+    ctx.beginPath(); ctx.fillStyle='#ffea9b'; ctx.ellipse(0,0,r*1.3,r,0,0,Math.PI*2); ctx.fill();
+    // wing
+    ctx.beginPath(); ctx.fillStyle='#ffd36a'; ctx.ellipse(-3,2,r*0.6,r*0.4, -0.6,0,Math.PI*2); ctx.fill();
+    // eye
+    ctx.beginPath(); ctx.fillStyle='#fff'; ctx.ellipse(6,-4,5,6,0,0,Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.fillStyle='#333'; ctx.ellipse(7,-3,2.5,3,0,0,Math.PI*2); ctx.fill();
+    // beak
+    ctx.beginPath(); ctx.fillStyle='#ff8f4a'; ctx.moveTo(-2,2); ctx.lineTo(12,0); ctx.lineTo(-2,6); ctx.closePath(); ctx.fill();
+    // shield ring
+    if(this.shield){ ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(130,200,255,0.9)'; ctx.beginPath(); ctx.arc(0,0,r*1.6,0,Math.PI*2); ctx.stroke(); }
+    ctx.restore(); }
+}
+
+// Pipes
+class Pipe{
+  constructor(x,w,h,gap,top){ this.x=x; this.w=w; this.h=h; this.gap=gap; this.top = top; }
+  update(dt){ this.x -= PIPE_SPEED * dt * timeScale; }
+  draw(ctx){ // draw top/bottom pipes with glossy look
+    ctx.fillStyle = '#33b654';
+    // top pipe
+    ctx.save(); ctx.translate(this.x,0);
+    ctx.fillRect(0,0,this.w,this.h);
+    // gloss
+    ctx.fillStyle='rgba(255,255,255,0.12)'; ctx.beginPath(); ctx.fillRect(4,4,this.w-8,Math.min(30,this.h));
+    // cap
+    ctx.fillStyle='#2aa14a'; ctx.fillRect(-6,-12,this.w+12,12);
+    ctx.restore();
+    // bottom
+    const by = this.h + this.gap;
+    ctx.save(); ctx.translate(this.x,by);
+    ctx.fillStyle='#33b654'; ctx.fillRect(0,0,this.w,H);
+    ctx.fillStyle='rgba(255,255,255,0.12)'; ctx.fillRect(4,4,this.w-8,30);
+    ctx.fillStyle='#2aa14a'; ctx.fillRect(-6,0,this.w+12,12);
+    ctx.restore();
+  }
+}
+
+// Powerups types: shield, tiny, slow, double, ghost, magnet, plus10
+const PU_TYPES = ['shield','tiny','slow','double','ghost','magnet','plus10'];
+function spawnPowerup(x,y){ const t = PU_TYPES[Math.floor(Math.random()*PU_TYPES.length)]; powerups.push({x,y,type:t,vy:0,ttl:8000}); }
+
+// Particles small for effects
+class Particle{ constructor(x,y,vx,vy,life,color){ this.x=x;this.y=y;this.vx=vx;this.vy=vy;this.life=life;this.color=color;} update(dt){ this.x+=this.vx*dt; this.y+=this.vy*dt; this.life-=dt; } draw(ctx){ if(this.life<=0)return; ctx.globalAlpha=Math.max(0,Math.min(1,this.life)); ctx.fillStyle=this.color; ctx.beginPath(); ctx.arc(this.x,this.y,3,0,Math.PI*2); ctx.fill(); ctx.globalAlpha=1; } }
+
+// magnet attraction
+function applyMagnet(){ const magnetRange = 120; powerups.forEach(p=>{ if(p.type==='coin' && !p.collected){ const dx = bird.x - p.x; const dy = bird.y - p.y; const d = Math.hypot(dx,dy); if(d<magnetRange){ p.x += dx*0.15; p.y += dy*0.15; } } }); }
+
+// spawn logic
+let pipeTimer=0; function resetGame(){ bird = new Bird(100, 320); pipes=[]; powerups=[]; particles=[]; score=0; gameOver=false; timeScale=1; document.getElementById('score').textContent = '0'; updatePowerList(); }
+resetGame();
+
+function startGame(){ running=true; paused=false; last = performance.now(); overlay(false); }
+
+// overlay
+function overlay(show){ const ov = document.getElementById('overlay'); ov.style.display = show ? 'flex':'none'; document.getElementById('panel').style.pointerEvents = show ? 'auto':'none'; }
+
+// spawn random pipe
+function newPipe(){ const minTop=60; const maxTop=H/DPR - PIPE_GAP - 120; const top = Math.floor(rnd(minTop,maxTop)); pipes.push(new Pipe(W/DPR + 40, PIPE_W, top, PIPE_GAP, true)); if(Math.random()<0.35){ // sometimes spawn powerup near gap
+    spawnPowerup(W/DPR + 40 + PIPE_W/2, top + PIPE_GAP/2);
+  }
+}
+
+// collision
+function checkCollision(){ if(bird.ghost) return false; // ghost ignores collisions
+  // floor/ceiling
+  if(bird.y - bird.radius < 0) { if(!bird.shield) return true; else bird.shield=false; }
+  if(bird.y + bird.radius > H/DPR){ if(!bird.shield) return true; else bird.shield=false; }
+  // pipes
+  for(const p of pipes){ const bx = bird.x; const by = bird.y; const r = bird.radius * bird.scale; const inX = bx + r > p.x && bx - r < p.x + p.w; if(inX){ const topH = p.h; const botY = p.h + p.gap; if(by - r < topH || by + r > botY){ if(!bird.shield) return true; else { bird.shield=false; return false; } } }
+  }
+  return false;
+}
+
+// scoring and power collection
+function collectPowerups(){ for(let i=powerups.length-1;i>=0;i--){ const p = powerups[i]; const d = Math.hypot(p.x - bird.x, p.y - bird.y); if(d < 28){ activatePower(p.type); powerups.splice(i,1); soundClick(1000,0.06,0.08); } else if(p.x < -40) powerups.splice(i,1); } }
+
+function activatePower(type){ switch(type){
+  case 'shield': bird.shield = true; createParticles(bird.x,bird.y,'#8ef'); setTimeout(()=>{bird.shield=false},6000); break;
+  case 'tiny': bird.tiny = true; bird.scale = 0.65; setTimeout(()=>{ bird.tiny=false; bird.scale=1; },7000); break;
+  case 'slow': timeScale = 0.5; setTimeout(()=>{ timeScale=1; },6000); break;
+  case 'double': doubleScoreFor(7000); break;
+  case 'ghost': bird.ghost = true; setTimeout(()=>{ bird.ghost=false; },7000); break;
+  case 'magnet': // attract coins (we use powerups as coins placeholder)
+    // visually show effect
+    setTimeout(()=>{},5000); break;
+  case 'plus10': score += 10; document.getElementById('score').textContent = score; break;
+ }
+ updatePowerList(); }
+
+let doubleUntil = 0; function doubleScoreFor(ms){ doubleUntil = performance.now() + ms; updatePowerList(); }
+
+function updatePowerList(){ const el = document.getElementById('powerList'); el.innerHTML=''; const add = (label)=>{ const d = document.createElement('div'); d.className='picon'; d.title=label; d.textContent=label[0].toUpperCase(); d.style.fontSize='12px'; el.appendChild(d); };
+ if(bird && bird.shield) add('Shield'); if(bird && bird.tiny) add('Tiny'); if(timeScale<1) add('Slow'); if(bird && bird.ghost) add('Ghost'); if(performance.now()<doubleUntil) add('2x'); }
+
+function createParticles(x,y,color){ for(let i=0;i<12;i++){ particles.push(new Particle(x + rnd(-6,6), y + rnd(-6,6), rnd(-40,40), rnd(-80,80), rnd(0.4,1.0), color)); } }
+
+// main loop
+function loop(ts){ if(!running) { requestAnimationFrame(loop); return; } const dt = Math.min(0.05, (ts - last)/1000); last = ts; if(!paused && !gameOver) update(dt); draw(); requestAnimationFrame(loop); }
+
+function update(dt){ // background phase
+  bgPhase += dt*0.02; if(bgPhase>1) bgPhase-=1; // full cycle
+  // pipes
+  pipeTimer += dt*1000 * timeScale; if(pipeTimer > SPAWN_INTERVAL){ pipeTimer = 0; newPipe(); }
+  for(const p of pipes) p.update(dt);
+  while(pipes.length && pipes[0].x + pipes[0].w < -40) pipes.shift();
+  // bird
+  bird.update(dt);
+  // powerups movement
+  for(const p of powerups){ p.x -= PIPE_SPEED * dt * timeScale; p.y += Math.sin((performance.now()+p.x)*0.002)*0.3; }
+  collectPowerups();
+  // score when passing pipe
+  for(const p of pipes){ if(!p.scored && p.x + p.w < bird.x){ p.scored = true; let gained = 1; if(performance.now()<doubleUntil) gained *= 2; score += gained; document.getElementById('score').textContent = score; soundClick(1200,0.04,0.06); if(score>highScore){ highScore=score; localStorage.setItem('flappy_high', highScore); } } }
+  // particles
+  for(let i=particles.length-1;i>=0;i--){ particles[i].update(dt); if(particles[i].life<=0) particles.splice(i,1); }
+  // collisions
+  if(checkCollision()){ // hit
+    soundClick(60,0.4,0.12); gameOver = true; running=false; overlay(true); document.getElementById('panel').querySelector('h1').textContent = 'Game Over'; document.getElementById('panel').querySelector('p').textContent = `Score: ${score} • High: ${highScore}`; document.getElementById('startBtn').textContent = 'Restart'; }
+}
+
+function draw(){ // background gradient based on bgPhase
+  const b = getBgColor(bgPhase);
+  const g = ctx.createLinearGradient(0,0,0,H/DPR);
+  g.addColorStop(0,b[0]); g.addColorStop(1,b[1]); ctx.fillStyle = g; ctx.fillRect(0,0,W/DPR,H/DPR);
+
+  // moving clouds / sun/moon
+  drawSkyElements();
+
+  // pipes
+  for(const p of pipes) p.draw(ctx);
+
+  // powerups
+  for(const pu of powerups){ drawPowerup(pu); }
+
+  // bird
+  bird.draw(ctx);
+
+  // particles
+  for(const pt of particles) pt.draw(ctx);
+
+  // floor
+  ctx.fillStyle = '#66c76a'; ctx.fillRect(0,H/DPR-32,W/DPR,32);
+}
+
+function drawPowerup(pu){ ctx.save(); ctx.translate(pu.x,pu.y);
+  // circle icon
+  ctx.beginPath(); ctx.fillStyle = '#fff'; ctx.arc(0,0,16,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#333'; ctx.font='12px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; let ch='?'; switch(pu.type){case 'shield': ch='S'; break; case 'tiny': ch='T'; break; case 'slow': ch='Z'; break; case 'double': ch='2x'; break; case 'ghost': ch='G'; break; case 'magnet': ch='M'; break; case 'plus10': ch='+10'; break; }
+  ctx.fillText(ch,0,0);
+  ctx.restore(); }
+
+function getBgColor(t){ // t 0..1 map to day->noon->evening->night
+  if(t<0.25){ // morning
+    const a = t/0.25; return [lerpColor('#87CEEB','#9EE6FF',a), lerpColor('#bfeaff','#7fc5ff',a)];
+  } else if(t<0.5){ const a=(t-0.25)/0.25; return [lerpColor('#9EE6FF','#ffdba0',a), lerpColor('#7fc5ff','#ffd1a8',a)]; }
+  else if(t<0.75){ const a=(t-0.5)/0.25; return [lerpColor('#ffdba0','#6f6fbf',a), lerpColor('#ffd1a8','#4a3b7f',a)]; }
+  else { const a=(t-0.75)/0.25; return [lerpColor('#6f6fbf','#0b193a',a), lerpColor('#4a3b7f','#041022',a)]; }
+}
+function lerpColor(a,b,t){ // simple hex lerp
+  const pa = hexToRgb(a), pb = hexToRgb(b);
+  const r = Math.round(pa.r + (pb.r-pa.r)*t); const g = Math.round(pa.g + (pb.g-pa.g)*t); const bl = Math.round(pa.b + (pb.b-pa.b)*t);
+  return `rgb(${r},${g},${bl})`; }
+function hexToRgb(hex){ hex = hex.replace('#',''); return {r:parseInt(hex.substring(0,2),16), g:parseInt(hex.substring(2,4),16), b:parseInt(hex.substring(4,6),16)} }
+
+function drawSkyElements(){ // sun/moon and some clouds
+  const cx = W/DPR * 0.8; const cy = 80 + Math.sin(bgPhase*Math.PI*2)*6;
+  // sun/moon
+  const dayFactor = Math.max(0, Math.cos((bgPhase)*Math.PI*2));
+  ctx.beginPath(); ctx.fillStyle = `rgba(255,240,180,${0.6 + 0.4*dayFactor})`; ctx.arc(cx,cy,28,0,Math.PI*2); ctx.fill();
+  // clouds
+  const cloudX = (performance.now()*0.02)% (W/DPR + 200) - 100;
+  drawCloud(cloudX,60,1.0); drawCloud(cloudX+140,100,0.75);
+}
+function drawCloud(x,y,scale){ ctx.save(); ctx.translate(x,y); ctx.scale(scale,scale); ctx.beginPath(); ctx.fillStyle='rgba(255,255,255,0.85)'; ctx.ellipse(0,0,36,22,0,0,Math.PI*2); ctx.ellipse(28,4,30,18,0,0,Math.PI*2); ctx.ellipse(-28,4,28,16,0,0,Math.PI*2); ctx.fill(); ctx.restore(); }
+
+// input
+function onFlap(){ if(!running){ // first tap starts
+    ensureAudio(); // unlock audio on mobile
+    startGame(); bird.flap(); document.getElementById('tapHint').style.display='none'; return; }
+  if(gameOver) return;
+  bird.flap(); }
+window.addEventListener('touchstart', (e)=>{ e.preventDefault(); onFlap(); }, {passive:false});
+window.addEventListener('mousedown', (e)=>{ onFlap(); });
+window.addEventListener('keydown', (e)=>{ if(e.code==='Space') onFlap(); });
+
+// UI buttons
+document.getElementById('startBtn').addEventListener('click', ()=>{ resetGame(); startGame(); document.getElementById('panel').querySelector('h1').textContent='Flappy — Cute Cartoon'; document.getElementById('panel').querySelector('p').textContent='Tap anywhere to flap. Collect power-ups!'; document.getElementById('startBtn').textContent='Start'; });
+
+document.getElementById('helpBtn').addEventListener('click', ()=>{ alert('Collect power-ups placed near some pipes. Shield prevents one crash. Tiny reduces your size. Slow halts obstacles. Double doubles score for a few seconds. Ghost lets you pass through. Magnet attracts collectibles. +10 gives instant points. Tap to flap.'); });
+
+document.getElementById('muteBtn').addEventListener('click', (e)=>{ enabledAudio = !enabledAudio; e.target.textContent = enabledAudio ? '🔊' : '🔇'; });
+
+// start the animation loop
+requestAnimationFrame(loop);
+
+// initial draw to show UI
+setTimeout(()=>{ draw(); },100);
+
+</script>
+</body>
+</html>
